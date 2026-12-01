@@ -1,13 +1,12 @@
 use crate::cartridge::Mirroring;
+use crate::mapper::SharedMapper;
 use bitflags::bitflags;
 
 pub struct NesPPU {
-    pub chr_rom: Vec<u8>,
     pub palette_table: [u8; 32],
     pub vram: [u8; 2048],
     pub oam_data: [u8; 256],
     pub oam_addr: u8,
-    pub mirroring: Mirroring,
     pub addr: AddrRegister,
     pub ctrl: ControlRegister,
     pub internal_data_buf: u8,
@@ -18,16 +17,15 @@ pub struct NesPPU {
     pub scanline: u16,
     pub cycles: usize,
     pub nmi_interrupt: Option<u8>,
+    mapper: SharedMapper,
 }
 
 impl NesPPU {
-    pub fn new(chr_rom: Vec<u8>, mirroring: Mirroring) -> Self {
+    pub fn new(mapper: SharedMapper) -> Self {
         Self {
-            chr_rom,
-            mirroring,
+            palette_table: [0; 32],
             vram: [0; 2048],
             oam_data: [0; 256],
-            palette_table: [0; 32],
             addr: AddrRegister::new(),
             ctrl: ControlRegister::new(),
             internal_data_buf: 0,
@@ -39,7 +37,16 @@ impl NesPPU {
             scanline: 0,
             cycles: 0,
             nmi_interrupt: None,
+            mapper,
         }
+    }
+
+    pub fn mirroring(&self) -> Mirroring {
+        self.mapper.borrow().mirroring()
+    }
+
+    pub fn read_chr(&self, addr: u16) -> u8 {
+        self.mapper.borrow().read_chr(addr)
     }
 
     fn write_to_ctrl(&mut self, value: u8) {
@@ -132,7 +139,7 @@ impl NesPPU {
         match addr {
             0x0000..=0x1fff => {
                 let result = self.internal_data_buf;
-                self.internal_data_buf = self.chr_rom[addr as usize];
+                self.internal_data_buf = self.mapper.borrow().read_chr(addr);
                 result
             }
             0x2000..=0x2fff | 0x3000..=0x3eff => {
@@ -157,12 +164,15 @@ impl NesPPU {
         let mirrored_vram = addr & 0x2fff;
         let vram_index = mirrored_vram - 0x2000;
         let name_table = vram_index / 0x400;
-        match (&self.mirroring, name_table) {
+        let mirroring = self.mapper.borrow().mirroring();
+        match (&mirroring, name_table) {
             (Mirroring::Vertical, 2) | (Mirroring::Vertical, 3) => vram_index - 0x800,
             (Mirroring::Horizontal, 1) => vram_index - 0x400,
             (Mirroring::Horizontal, 2) => vram_index - 0x400,
             (Mirroring::Horizontal, 3) => vram_index - 0x800,
-            (Mirroring::FourScreen, _) => vram_index,
+            (Mirroring::SingleScreenLower, _) => vram_index % 0x400,
+            (Mirroring::SingleScreenUpper, _) => 0x400 + (vram_index % 0x400),
+            (Mirroring::FourScreen, _) => vram_index % 0x800,
             _ => vram_index,
         }
     }
@@ -172,9 +182,7 @@ impl NesPPU {
         self.increment_vram_addr();
         match addr {
             0x0000..=0x1fff => {
-                if let Some(byte) = self.chr_rom.get_mut(addr as usize) {
-                    *byte = value;
-                }
+                self.mapper.borrow_mut().write_chr(addr, value);
             }
             0x2000..=0x2fff | 0x3000..=0x3eff => {
                 let mirrored_addr = self.mirror_vram_addr(addr);

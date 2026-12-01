@@ -1,14 +1,16 @@
-use crate::{cartridge::Rom, joypad::Joypad, ppu::NesPPU};
+use crate::{cartridge::Rom, joypad::Joypad, mapper, mapper::SharedMapper, ppu::NesPPU};
 
 const RAM_MIRRORS_END: u16 = 0x1fff;
 const PPU_REGISTERS: u16 = 0x2000;
 const PPU_REGISTERS_MIRRORS_END: u16 = 0x3fff;
+const PRG_RAM_START: u16 = 0x6000;
+const PRG_RAM_END: u16 = 0x7fff;
 const ROM_START: u16 = 0x8000;
 
 pub struct Bus<'a> {
     cpu_vram: [u8; 2048],
-    rom: Rom,
     ppu: NesPPU,
+    mapper: SharedMapper,
     cycles: usize,
     gameloop_callback: Box<dyn FnMut(&NesPPU, &mut Joypad) + 'a>,
     joypad: Joypad,
@@ -19,11 +21,13 @@ impl<'a> Bus<'a> {
     where
         F: FnMut(&NesPPU, &mut Joypad) + 'a,
     {
-        let ppu = NesPPU::new(rom.chr_rom.clone(), rom.screen_mirroring.clone());
+        let mapper =
+            mapper::create_mapper(rom).expect("Failed to create mapper for cartridge");
+        let ppu = NesPPU::new(mapper.clone());
         Self {
             cpu_vram: [0; 2048],
-            rom,
             ppu,
+            mapper,
             cycles: 0,
             gameloop_callback: Box::new(gameloop_callback),
             joypad: Joypad::new(),
@@ -45,12 +49,8 @@ impl<'a> Bus<'a> {
         }
     }
 
-    fn read_prg_rom(&self, addr: u16) -> u8 {
-        let mut offset = (addr - ROM_START) as usize;
-        if self.rom.prg_rom.len() == 0x4000 {
-            offset %= 0x4000;
-        }
-        self.rom.prg_rom[offset]
+    fn read_prg(&self, addr: u16) -> u8 {
+        self.mapper.borrow().read_prg(addr)
     }
 
     fn read_register(&mut self, addr: u16) -> u8 {
@@ -92,7 +92,8 @@ impl<'a> Bus<'a> {
     fn read_cpu_ram_or_rom(&self, addr: u16) -> u8 {
         match addr {
             0x0000..=RAM_MIRRORS_END => self.cpu_vram[(addr & 0x07ff) as usize],
-            ROM_START..=0xffff => self.read_prg_rom(addr),
+            PRG_RAM_START..=PRG_RAM_END => self.read_prg(addr),
+            ROM_START..=0xffff => self.read_prg(addr),
             _ => 0,
         }
     }
@@ -128,7 +129,8 @@ impl Mem for Bus<'_> {
                 0
             }
 
-            ROM_START..=0xffff => self.read_prg_rom(addr),
+            PRG_RAM_START..=PRG_RAM_END => self.read_prg(addr),
+            ROM_START..=0xffff => self.read_prg(addr),
 
             _ => 0,
         }
@@ -151,7 +153,8 @@ impl Mem for Bus<'_> {
                 // ignore joypad 2
             }
 
-            ROM_START..=0xffff => {}
+            PRG_RAM_START..=PRG_RAM_END => self.mapper.borrow_mut().write_prg(addr, data),
+            ROM_START..=0xffff => self.mapper.borrow_mut().write_prg(addr, data),
             _ => {}
         }
     }

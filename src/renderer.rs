@@ -65,7 +65,10 @@ fn render_name_table(
         let tile_row = i / 32;
         let tile_idx = name_table[i] as usize;
         let tile_start = bank as usize + tile_idx * 16;
-        let tile = &ppu.chr_rom[tile_start..tile_start + 16];
+        let mut tile = [0u8; 16];
+        for j in 0..16 {
+            tile[j] = ppu.read_chr((tile_start + j) as u16);
+        }
         let palette = bg_palette(ppu, name_table_addr, tile_column, tile_row);
 
         for y in 0..=7 {
@@ -111,10 +114,10 @@ fn draw_tile(
     flip_vertical: bool,
 ) {
     let start = bank as usize + tile_idx as usize * 16;
-    if start + 16 > ppu.chr_rom.len() {
-        return;
+    let mut tile = [0u8; 16];
+    for j in 0..16 {
+        tile[j] = ppu.read_chr((start + j) as u16);
     }
-    let tile = &ppu.chr_rom[start..start + 16];
     for y in 0..8 {
         let plane0 = tile[y];
         let plane1 = tile[y + 8];
@@ -139,7 +142,8 @@ fn draw_tile(
 pub fn render(ppu: &NesPPU, frame: &mut Frame) {
     let scroll_x = ppu.scroll_x as usize;
     let scroll_y = ppu.scroll_y as usize;
-    let (main_nametable, second_nametable) = match (&ppu.mirroring, ppu.ctrl.nametable_addr()) {
+    let mirroring = ppu.mirroring();
+    let (main_nametable, second_nametable) = match (&mirroring, ppu.ctrl.nametable_addr()) {
         (crate::cartridge::Mirroring::Vertical, 0x2000)
         | (crate::cartridge::Mirroring::Vertical, 0x2800) => (0x2000, 0x2400),
         (crate::cartridge::Mirroring::Vertical, 0x2400)
@@ -148,8 +152,10 @@ pub fn render(ppu: &NesPPU, frame: &mut Frame) {
         | (crate::cartridge::Mirroring::Horizontal, 0x2400) => (0x2000, 0x2400),
         (crate::cartridge::Mirroring::Horizontal, 0x2800)
         | (crate::cartridge::Mirroring::Horizontal, 0x2c00) => (0x2800, 0x2000),
+        (crate::cartridge::Mirroring::SingleScreenLower, _)
+        | (crate::cartridge::Mirroring::SingleScreenUpper, _) => (0x2000, 0x2000),
         (crate::cartridge::Mirroring::FourScreen, _) => (ppu.ctrl.nametable_addr(), 0x2000),
-        _ => panic!("Not supported mirroring type {:?}", ppu.mirroring),
+        _ => panic!("Not supported mirroring type {:?}", mirroring),
     };
 
     if scroll_x > 0 {
